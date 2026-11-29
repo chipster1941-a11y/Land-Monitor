@@ -31,6 +31,7 @@ jobs:
           RECIPIENT_EMAIL: ${{ secrets.RECIPIENT_EMAIL }}
           FB_C_USER: ${{ secrets.FB_C_USER }}
           FB_XS: ${{ secrets.FB_XS }}
+          ENABLE_FACEBOOK: '1'
         run: python truck_monitor.py
 
       - name: Save updated truck seen tracking
