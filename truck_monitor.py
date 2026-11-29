@@ -42,7 +42,11 @@ CRAIGSLIST_SITES = [
 
 # Facebook is OFF unless ENABLE_FACEBOOK=1 (same switch as the golf cart monitor).
 ENABLE_FACEBOOK = os.environ.get("ENABLE_FACEBOOK", "0") == "1"
+FB_QUERIES = ["dakota 4x4", "frontier 4x4", "tacoma 4x4", "colorado 4x4", "s10 4x4"]
+FB_EXPIRED_MARKER = "__FACEBOOK_EXPIRED_NOTIFIED__"
 FACEBOOK_SITES = [
+    ("Eau Claire", "eauclaire"),
+    ("Duluth", "duluth"),
     ("Twin Cities", "minneapolis"),
     ("Tampa", "tampa"),
     ("Sarasota", "sarasota"),
@@ -238,33 +242,57 @@ def scrape_craigslist(page, label, subdomain):
 # Facebook Marketplace (optional, same approach as golf cart monitor)
 # ----------------------------------------------------------------------
 def scrape_facebook(page, label, city):
+    """Returns (found, status). status is "ok", "expired" or "error"."""
     found = []
-    for query in ("dakota 4x4", "frontier 4x4", "tacoma 4x4", "colorado 4x4", "s10 4x4"):
+    status = "ok"
+    for query in FB_QUERIES:
         url = (f"https://www.facebook.com/marketplace/{city}/search"
                f"?query={quote_plus(query)}&minPrice={MIN_PRICE}&maxPrice={MAX_PRICE}")
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=30000)
             page.wait_for_timeout(3000)
             if "login" in page.url or "checkpoint" in page.url:
-                logging.error("Facebook session expired or blocked; skipping Facebook.")
-                return found
+                logging.error(f"Facebook login expired or blocked ({page.url}).")
+                page.screenshot(path="facebook_truck_debug.png")
+                return found, "expired"
             page.evaluate("window.scrollBy(0, 1500)")
             page.wait_for_timeout(2000)
-            for card in page.query_selector_all("a[href*='/marketplace/item/']"):
+            cards = page.query_selector_all("a[href*='/marketplace/item/']")
+            logging.info(f"Facebook {label} '{query}': {len(cards)} raw results")
+            for card in cards:
                 text = card.inner_text().strip()
                 href = card.get_attribute("href") or ""
                 if not text or not href:
                     continue
                 full = f"https://www.facebook.com{href}" if href.startswith("/") else href
-                # Facebook cards show the search words, so "4x4" from the query counts.
+                # Search already asked for 4x4, so the title doesn't have to say it.
                 ok, reason, info = check_listing(text, drivetrain_known_4x4=True)
                 if ok:
                     lines = [l for l in text.splitlines() if l.strip() and not l.strip().startswith("$")]
                     found.append({"title": lines[0] if lines else "Truck listing", "url": full,
                                   "source": f"Facebook ({label})", **info})
+            page.wait_for_timeout(2500)   # go easy so the account isn't flagged
         except Exception as e:
             logging.error(f"Error on Facebook {label}: {e}")
-    return found
+            status = "error"
+    return found, status
+
+
+def send_facebook_expired_email():
+    body = (
+        "The test Facebook account's login has expired or Facebook blocked it, so the truck\n"
+        "monitor is only checking Craigslist for now.\n\n"
+        "To fix it:\n"
+        "1. Open a private/incognito window and log in to the test Facebook account.\n"
+        "   (If Facebook asks you to confirm it's you, do that first.)\n"
+        "2. Press F12 > Application tab > Cookies > https://www.facebook.com\n"
+        "3. Copy the values of c_user and xs.\n"
+        "4. On GitHub: Land-Monitor > Settings > Secrets and variables > Actions,\n"
+        "   update FB_C_USER and FB_XS with those values.\n"
+        "5. Close the private window WITHOUT clicking Log Out (logging out kills the cookie).\n\n"
+        "You won't get this email again until it has worked and then expired again."
+    )
+    return send_email("Truck Monitor: Facebook login expired", body)
 
 
 # ----------------------------------------------------------------------
@@ -327,9 +355,17 @@ def main():
         for label, sub in CRAIGSLIST_SITES:
             found.extend(scrape_craigslist(page, label, sub))
 
-        if ENABLE_FACEBOOK:
+        fb_status = None
+        if ENABLE_FACEBOOK and not (FB_C_USER and FB_XS):
+            logging.warning("ENABLE_FACEBOOK is on but FB_C_USER / FB_XS secrets are empty.")
+        elif ENABLE_FACEBOOK:
+            fb_status = "ok"
             for label, city in FACEBOOK_SITES:
-                found.extend(scrape_facebook(page, label, city))
+                items, status = scrape_facebook(page, label, city)
+                found.extend(items)
+                if status == "expired":
+                    fb_status = "expired"
+                    break
         else:
             logging.info("Facebook checks are off (set ENABLE_FACEBOOK=1 to turn them on).")
 
@@ -344,6 +380,16 @@ def main():
         new_items.append(item)
 
     logging.info(f"Matches this run: {len(found)}; new: {len(new_items)}")
+
+    # Tell the user once when the Facebook login stops working; reset when it works again.
+    if fb_status == "expired" and FB_EXPIRED_MARKER not in seen:
+        if send_facebook_expired_email():
+            seen.append(FB_EXPIRED_MARKER)
+            save_seen(seen)
+    elif fb_status == "ok" and FB_EXPIRED_MARKER in seen:
+        seen.remove(FB_EXPIRED_MARKER)
+        save_seen(seen)
+        logging.info("Facebook login is working again.")
 
     if new_items:
         if send_email(f"Truck Alert: {len(new_items)} new 4x4 pickup(s) under ${MAX_PRICE:,}",
