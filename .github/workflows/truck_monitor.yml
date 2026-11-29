@@ -1,0 +1,43 @@
+name: Truck Monitor
+
+on:
+  schedule:
+    - cron: '23 */2 * * *'   # every 2 hours
+  workflow_dispatch:         # "Run workflow" button on GitHub
+
+jobs:
+  run-truck-monitor:
+    name: Run Truck Monitor
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install playwright beautifulsoup4 requests
+          playwright install chromium
+
+      - name: Run Truck Monitor
+        env:
+          SENDER_EMAIL: ${{ secrets.SENDER_EMAIL }}
+          SENDER_PASSWORD: ${{ secrets.SENDER_PASSWORD }}
+          RECIPIENT_EMAIL: ${{ secrets.RECIPIENT_EMAIL }}
+          FB_C_USER: ${{ secrets.FB_C_USER }}
+          FB_XS: ${{ secrets.FB_XS }}
+        run: python truck_monitor.py
+
+      - name: Save updated truck seen tracking
+        if: always()
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main || true
+          git add seen_trucks.json || true
+          git diff --quiet && git diff --staged --quiet || (git commit -m "auto: update truck seen tracking [skip ci]" && git push)
