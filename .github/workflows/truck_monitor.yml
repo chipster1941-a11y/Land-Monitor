@@ -39,6 +39,20 @@ jobs:
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git pull --rebase origin main || true
           git add seen_trucks.json || true
-          git diff --quiet && git diff --staged --quiet || (git commit -m "auto: update truck seen tracking [skip ci]" && git push)
+          if git diff --staged --quiet; then
+            echo "No tracking changes to save."
+            exit 0
+          fi
+          git commit -m "auto: update truck seen tracking [skip ci]"
+          # Other monitors save to this repo too, so catch up and retry if one got there first.
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase --autostash -X theirs origin main && git push; then
+              echo "Saved on attempt $attempt."
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            sleep $((RANDOM % 15 + 5))
+          done
+          echo "Could not save tracking after 5 tries."
+          exit 1
