@@ -1,5 +1,5 @@
 """
-Truck Monitor - finds small 4x4 pickups (Dakota and similar) under budget
+Truck Monitor - finds half-ton (1500-class) 4x4 pickups under budget
 and emails new listings. Built to run in GitHub Actions next to the
 golf cart monitor, using the same email secrets.
 
@@ -42,7 +42,7 @@ CRAIGSLIST_SITES = [
 
 # Facebook is OFF unless ENABLE_FACEBOOK=1 (same switch as the golf cart monitor).
 ENABLE_FACEBOOK = os.environ.get("ENABLE_FACEBOOK", "0") == "1"
-FB_QUERIES = ["dakota 4x4", "frontier 4x4", "tacoma 4x4", "colorado 4x4", "s10 4x4"]
+FB_QUERIES = ["silverado 1500 4x4", "sierra 1500 4x4", "ram 1500 4x4", "tundra 4x4", "titan 4x4"]
 FB_EXPIRED_MARKER = "__FACEBOOK_EXPIRED_NOTIFIED__"
 FACEBOOK_SITES = [
     ("Eau Claire", "eauclaire"),
@@ -52,22 +52,20 @@ FACEBOOK_SITES = [
     ("Sarasota", "sarasota"),
 ]
 
-# Small/midsize pickups that are not Fords.
-# Each entry: words to look for in the title (any one matches).
+# Half-ton (1500-class) pickups that are not Fords.
+# Each entry: words to look for in the title (whole words, any one matches).
 MODELS = {
-    "Dodge Dakota":       ["dakota"],
-    "Mitsubishi Raider":  ["raider"],          # a re-badged Dakota (2006-2009)
-    "Nissan Frontier":    ["frontier"],
-    "Toyota Tacoma":      ["tacoma"],
-    "Chevy Colorado":     ["colorado"],
-    "GMC Canyon":         ["canyon"],
-    "Chevy S-10":         ["s10", "s-10", "s 10"],
-    "GMC Sonoma":         ["sonoma"],
-    "Isuzu i-Series":     ["i-290", "i-370", "i290", "i370"],
+    "Chevy Silverado 1500": ["silverado"],
+    "GMC Sierra 1500":      ["sierra"],
+    "Ram 1500":             ["ram"],          # Dodge Ram 1500 and the newer Ram 1500
+    "Toyota Tundra":        ["tundra"],       # Toyota's half-ton
+    "Nissan Titan":         ["titan"],        # Nissan's half-ton (skips the Titan XD below)
 }
+MODEL_RES = {m: re.compile(r"\b(" + "|".join(re.escape(w) for w in words) + r")\b")
+             for m, words in MODELS.items()}
 
 # One Craigslist search covers every model using its "|" (OR) syntax.
-CRAIGSLIST_QUERY = "dakota|raider|frontier|tacoma|colorado|canyon|s10|sonoma"
+CRAIGSLIST_QUERY = "silverado|sierra|ram|tundra|titan"
 
 FOUR_BY_FOUR_WORDS = ["4x4", "4wd", "4 wd", "4-wd", "4 x 4", "four wheel", "4wheel", "awd", "trd off"]
 
@@ -82,7 +80,13 @@ EXCLUDE_WORDS = [
     "wanted", "wtb", "looking for", "iso", "for rent", "camper",
     "colorado springs",
     # no Fords
-    "ford", "ranger", "mazda",
+    "ford", "f150", "f-150", "f 150",
+    # heavier than a 1500, or not a pickup
+    "2500", "3500", "1500hd", "1500 hd", "2500hd", "3500hd", "hd", "heavy duty",
+    "titan xd", "xd", "promaster", "dually",
+    # 2-wheel drive (it has to be a 4x4)
+    "2wd", "2 wd", "4x2", "rwd", "2wd only",
+    "sierra vista", "sierra madre",
     # trouble titles
     "salvage", "rebuilt title", "no title", "flood",
 ]
@@ -130,8 +134,8 @@ def listing_id(url):
 # ----------------------------------------------------------------------
 def find_model(text):
     t = text.lower()
-    for model, words in MODELS.items():
-        if any(w in t for w in words):
+    for model, pattern in MODEL_RES.items():
+        if pattern.search(t):
             return model
     return None
 
@@ -188,7 +192,8 @@ def check_listing(text, drivetrain_known_4x4):
     miles = parse_miles(text)
     if miles and miles > MAX_MILES:
         return False, f"{miles:,} miles", {}
-    return True, "ok", {"model": model, "price": price, "miles": miles, "year": parse_year(text)}
+    return True, "ok", {"model": model, "price": price, "miles": miles, "year": parse_year(text),
+                        "4x4_in_title": mentions_4x4(text)}
 
 
 # ----------------------------------------------------------------------
@@ -322,17 +327,20 @@ def send_email(subject, body):
 
 def format_alert(items):
     items = sorted(items, key=lambda i: i["price"])
-    body = f"{len(items)} new small 4x4 pickup(s) at ${MAX_PRICE:,} or less, cheapest first:\n\n"
+    body = f"{len(items)} new half-ton 4x4 pickup(s) at ${MAX_PRICE:,} or less, cheapest first:\n\n"
     for i in items:
         miles = f"{i['miles']:,} mi" if i.get("miles") else "miles not shown"
         florida = "  (Florida truck - likely less rust)" if any(
             s in i["source"] for s in ("Tampa", "Sarasota")) else ""
-        body += (f"- ${i['price']:,} | {i['model']} | {miles}{florida}\n"
+        check = "" if i.get("4x4_in_title") or i["source"].startswith("Craigslist") else \
+            "  ** 4x4 not shown in title - check listing **"
+        body += (f"- ${i['price']:,} | {i['model']} | {miles}{florida}{check}\n"
                  f"  {i['title']}\n"
                  f"  {i['source']}\n"
                  f"  {i['url']}\n\n")
     body += ("Rust check reminder: for a salt-road daily driver, look under the truck at the "
-             "frame, rear leaf-spring mounts, rocker panels, brake lines and cab corners "
+             "frame, rear leaf-spring mounts, rocker panels, brake lines, cab corners and rear "
+             "wheel wells "
              "before anything else.\n")
     return body
 
@@ -392,7 +400,7 @@ def main():
         logging.info("Facebook login is working again.")
 
     if new_items:
-        if send_email(f"Truck Alert: {len(new_items)} new 4x4 pickup(s) under ${MAX_PRICE:,}",
+        if send_email(f"Truck Alert: {len(new_items)} new 1500 4x4 pickup(s) under ${MAX_PRICE:,}",
                       format_alert(new_items)):
             seen.extend(new_ids)
             save_seen(seen)
