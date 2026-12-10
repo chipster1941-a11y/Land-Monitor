@@ -3,7 +3,8 @@ Truck Monitor - finds half-ton (1500-class) 4x4 pickups under budget
 and emails new listings. Built to run in GitHub Actions next to the
 golf cart monitor, using the same email secrets.
 
-Areas: NW Wisconsin (home, zip 54868), Duluth, Twin Cities, Tampa, Sarasota.
+Areas: NW Wisconsin (home, zip 54868), Duluth, Twin Cities, and central Florida
+(Ocala to Sarasota, east to Daytona and the Space Coast).
 """
 import os
 import re
@@ -36,6 +37,12 @@ CRAIGSLIST_SITES = [
     ("Eau Claire", "eauclaire"),
     ("Duluth", "duluth"),
     ("Twin Cities", "minneapolis"),
+    # Florida: Ocala south to Sarasota, and east to the Atlantic coast
+    ("Ocala", "ocala"),
+    ("Daytona", "daytona"),
+    ("Orlando", "orlando"),
+    ("Space Coast", "spacecoast"),
+    ("Lakeland", "lakeland"),
     ("Tampa", "tampa"),
     ("Sarasota", "sarasota"),
 ]
@@ -48,6 +55,8 @@ FACEBOOK_SITES = [
     ("Eau Claire", "eauclaire"),
     ("Duluth", "duluth"),
     ("Twin Cities", "minneapolis"),
+    ("Ocala", "ocala"),
+    ("Orlando", "orlando"),
     ("Tampa", "tampa"),
     ("Sarasota", "sarasota"),
 ]
@@ -91,6 +100,8 @@ EXCLUDE_WORDS = [
     "salvage", "rebuilt title", "no title", "flood",
 ]
 EXCLUDE_RE = re.compile(r"\b(" + "|".join(re.escape(w) for w in EXCLUDE_WORDS) + r")\b")
+
+FLORIDA_AREAS = ("Ocala", "Daytona", "Orlando", "Space Coast", "Lakeland", "Tampa", "Sarasota")
 
 SEEN_FILE = "seen_trucks.json"
 SENDER_EMAIL = os.environ.get("SENDER_EMAIL", "")
@@ -331,7 +342,7 @@ def format_alert(items):
     for i in items:
         miles = f"{i['miles']:,} mi" if i.get("miles") else "miles not shown"
         florida = "  (Florida truck - likely less rust)" if any(
-            s in i["source"] for s in ("Tampa", "Sarasota")) else ""
+            s in i["source"] for s in FLORIDA_AREAS) else ""
         check = "" if i.get("4x4_in_title") or i["source"].startswith("Craigslist") else \
             "  ** 4x4 not shown in title - check listing **"
         body += (f"- ${i['price']:,} | {i['model']} | {miles}{florida}{check}\n"
