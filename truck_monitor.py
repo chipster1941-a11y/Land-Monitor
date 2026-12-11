@@ -28,7 +28,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 # Settings - change these to tune the search
 # ----------------------------------------------------------------------
 MAX_PRICE = 10000          # top of budget
-MIN_PRICE = 1500           # skips parts, "make offer", and $1 placeholder listings
+MIN_PRICE = 3000           # skips parts, $1 placeholders, and dealer "down payment" prices
+NEWEST_YEAR = 2015         # a 4x4 half-ton newer than this "under $10k" is almost always
+                           # a dealer showing the down payment, not the real price
 MAX_MILES = 220000         # only skips a listing when the miles are shown and higher
 
 # Craigslist sites to search: (label, subdomain)
@@ -51,6 +53,9 @@ CRAIGSLIST_SITES = [
 ENABLE_FACEBOOK = os.environ.get("ENABLE_FACEBOOK", "0") == "1"
 FB_QUERIES = ["silverado 1500 4x4", "sierra 1500 4x4", "ram 1500 4x4", "tundra 4x4", "titan 4x4"]
 FB_EXPIRED_MARKER = "__FACEBOOK_EXPIRED_NOTIFIED__"
+# Labels Facebook puts on cards that are not the truck's name
+FB_BADGES = ("just listed", "partner listing", "sponsored", "price dropped", "new listing",
+             "pending", "sold", "shipping available", "free shipping")
 FACEBOOK_SITES = [
     ("Eau Claire", "eauclaire"),
     ("Duluth", "duluth"),
@@ -98,6 +103,10 @@ EXCLUDE_WORDS = [
     "sierra vista", "sierra madre",
     # trouble titles
     "salvage", "rebuilt title", "no title", "flood",
+    # dealer financing ads (the price shown is a down payment)
+    "down payment", "cash down", "money down", "nothing down", "zero down", "per month", "mo", "monthly", "financing",
+    "finance", "approved", "bad credit", "no credit", "buy here pay here", "bhph",
+    "everyone rides", "credit",
 ]
 EXCLUDE_RE = re.compile(r"\b(" + "|".join(re.escape(w) for w in EXCLUDE_WORDS) + r")\b")
 
@@ -157,7 +166,11 @@ def mentions_4x4(text):
 
 
 def has_excluded_word(text):
-    return bool(EXCLUDE_RE.search(text.lower()))
+    t = text.lower()
+    # "$2,500 down" style dealer ads
+    if re.search(r"\$\s?[\d,]+\s*(down|dn)\b", t):
+        return True
+    return bool(EXCLUDE_RE.search(t))
 
 
 def parse_price(text):
@@ -182,7 +195,8 @@ def parse_miles(text):
 
 
 def parse_year(text):
-    m = re.search(r"\b(19[89]\d|20[0-2]\d)\b", text)
+    no_prices = re.sub(r"\$\s?[\d,]+", " ", text)   # so "$2,015" isn't read as a year
+    m = re.search(r"\b(19[89]\d|20[0-3]\d)\b", no_prices)
     return int(m.group(1)) if m else None
 
 
@@ -203,7 +217,10 @@ def check_listing(text, drivetrain_known_4x4):
     miles = parse_miles(text)
     if miles and miles > MAX_MILES:
         return False, f"{miles:,} miles", {}
-    return True, "ok", {"model": model, "price": price, "miles": miles, "year": parse_year(text),
+    year = parse_year(text)
+    if year and year > NEWEST_YEAR:
+        return False, f"{year} too new for the price (likely dealer down payment)", {}
+    return True, "ok", {"model": model, "price": price, "miles": miles, "year": year,
                         "4x4_in_title": mentions_4x4(text)}
 
 
@@ -284,14 +301,27 @@ def scrape_facebook(page, label, city):
                 # Search already asked for 4x4, so the title doesn't have to say it.
                 ok, reason, info = check_listing(text, drivetrain_known_4x4=True)
                 if ok:
-                    lines = [l for l in text.splitlines() if l.strip() and not l.strip().startswith("$")]
-                    found.append({"title": lines[0] if lines else "Truck listing", "url": full,
+                    found.append({"title": facebook_title(text), "url": listing_id(full),
                                   "source": f"Facebook ({label})", **info})
             page.wait_for_timeout(2500)   # go easy so the account isn't flagged
         except Exception as e:
             logging.error(f"Error on Facebook {label}: {e}")
             status = "error"
     return found, status
+
+
+def facebook_title(text):
+    """Pick the line that names the truck, skipping prices and badges like "Just listed"."""
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    for line in lines:
+        if line.startswith("$") or line.lower() in FB_BADGES:
+            continue
+        if find_model(line):
+            return line
+    for line in lines:
+        if not line.startswith("$") and line.lower() not in FB_BADGES:
+            return line
+    return "Truck listing"
 
 
 def send_facebook_expired_email():
